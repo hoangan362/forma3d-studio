@@ -1,0 +1,12 @@
+node_modules/
+dist/
+frontend/.tmp/
+.env
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+backend/storage/models/*
+!backend/storage/models/.gitkeep
+backend/storage/jobs/*
+!backend/storage/jobs/.gitkeep
+*.log
+.DS_Store

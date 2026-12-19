@@ -1,0 +1,216 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProductBlueprint",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "productName",
+    "brandStyle",
+    "category",
+    "summary",
+    "dimensionsCm",
+    "lightingPreset",
+    "parts",
+    "colorVariants",
+    "hotspots"
+  ],
+  "properties": {
+    "id": { "type": "string" },
+    "productName": { "type": "string" },
+    "brandStyle": { "type": "string" },
+    "category": {
+      "type": "string",
+      "enum": [
+        "footwear",
+        "audio",
+        "bottle",
+        "watch",
+        "bag",
+        "electronics",
+        "furniture",
+        "eyewear",
+        "appliance",
+        "generic"
+      ]
+    },
+    "summary": { "type": "string" },
+    "dimensionsCm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "depth"],
+      "properties": {
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "depth": { "type": "number" }
+      }
+    },
+    "lightingPreset": {
+      "type": "string",
+      "enum": ["studio-bright", "luxury-dark", "warm-editorial", "daylight-loft"]
+    },
+    "parts": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 18,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "role",
+          "geometryType",
+          "position",
+          "rotation",
+          "scale",
+          "explodeVector",
+          "textureRole",
+          "material"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "geometryType": {
+            "type": "string",
+            "enum": [
+              "roundedBox",
+              "cylinder",
+              "capsule",
+              "sphere",
+              "torus",
+              "cone",
+              "reliefPlane"
+            ]
+          },
+          "position": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rotation": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "scale": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "explodeVector": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "textureRole": {
+            "type": "string",
+            "enum": ["heroFront", "wrapLabel", "solid"]
+          },
+          "material": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["color", "finish", "metalness", "roughness", "opacity"],
+            "properties": {
+              "color": { "type": "string" },
+              "finish": {
+                "type": "string",
+                "enum": [
+                  "matte",
+                  "satin",
+                  "glossy",
+                  "metallic",
+                  "glass",
+                  "leather",
+                  "fabric"
+                ]
+              },
+              "metalness": { "type": "number" },
+              "roughness": { "type": "number" },
+              "opacity": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "colorVariants": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "swatchHex", "partColors"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "swatchHex": { "type": "string" },
+          "partColors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["partId", "color", "finish"],
+              "properties": {
+                "partId": { "type": "string" },
+                "color": { "type": "string" },
+                "finish": {
+                  "type": "string",
+                  "enum": [
+                    "matte",
+                    "satin",
+                    "glossy",
+                    "metallic",
+                    "glass",
+                    "leather",
+                    "fabric"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "hotspots": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "category",
+          "description",
+          "specValue",
+          "position",
+          "targetPartId"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": ["material", "dimension", "feature", "craftsmanship"]
+          },
+          "description": { "type": "string" },
+          "specValue": { "type": "string" },
+          "position": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "targetPartId": { "type": "string" }
+        }
+      }
+    }
+  }
+}
