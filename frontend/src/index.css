@@ -628,6 +628,271 @@ dialog::backdrop {
   width: 1px;
 }
 
+.multiview {
+  display: grid;
+  gap: 8px;
+}
+
+.angle-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.angle-slot {
+  position: relative;
+}
+
+.angle-slot label {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  min-height: 76px;
+  padding: 8px 6px;
+  border: 1px dashed #ffffff30;
+  border-radius: 10px;
+  background: #0b0c1055;
+  cursor: pointer;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  transition: border-color .16s, color .16s;
+}
+
+.angle-slot label:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.angle-slot input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+}
+
+.angle-slot img {
+  width: 100%;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.angle-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-height: 20px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: #0b0c10d9;
+  border: 1px solid var(--line);
+}
+
+.angle-clear svg {
+  width: 12px;
+  height: 12px;
+}
+
+.provider-hint {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0b0c1070;
+}
+
+.provider-hint p {
+  margin: 0;
+}
+
+.provider-hint strong {
+  color: #ffd080;
+}
+
+.logo-btn {
+  padding: 2px 6px 2px 0;
+  min-height: auto;
+  background: transparent;
+}
+
+.logo-btn:hover {
+  background: transparent;
+}
+
+.empty-stage {
+  left: 50%;
+  top: 48%;
+  transform: translate(-50%, -50%);
+  width: min(760px, 92vw);
+  max-height: calc(100dvh - 180px);
+  overflow: auto;
+  padding: 24px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 20px;
+}
+
+.empty-header {
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.empty-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f59e0b1a;
+  border: 1px solid #f59e0b44;
+  color: #ffc05b;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.empty-badge svg {
+  width: 13px;
+  height: 13px;
+}
+
+.empty-header h2 {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+}
+
+.empty-header p {
+  max-width: 560px;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.catalog-card {
+  display: grid;
+  justify-items: stretch;
+  align-content: start;
+  gap: 6px;
+  padding: 12px;
+  text-align: left;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #0b0c1080;
+  transition: border-color .16s, transform .16s, background .16s;
+}
+
+.catalog-card:hover {
+  border-color: var(--accent);
+  background: #171920e0;
+  transform: translateY(-2px);
+}
+
+.catalog-card .row {
+  width: 100%;
+}
+
+.catalog-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: #ffffff0a;
+  border: 1px solid var(--line);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.catalog-card strong {
+  font-size: 12px;
+  color: #fafafa;
+  margin-top: 2px;
+}
+
+.catalog-card small {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.catalog-card code {
+  font-size: 10px;
+  color: #9ca3af;
+}
+
+@media (max-width: 760px) {
+  .catalog-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.loading-stage {
+  left: 50%;
+  top: 48%;
+  transform: translate(-50%, -50%);
+  width: min(390px, 90vw);
+  padding: 26px 24px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: #f59e0b1a;
+  border: 1px solid #f59e0b44;
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+
+.empty-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.progress-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #ffffff14;
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.progress-bar span {
+  display: block;
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b66, #f59e0b, #ffd080);
+  animation: slideProgress 1.5s ease-in-out infinite;
+}
+
+@keyframes slideProgress {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+
 .modes button {
   border: 1px solid var(--line);
   margin-bottom: 6px;

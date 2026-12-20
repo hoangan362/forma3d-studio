@@ -1,6 +1,7 @@
 import { Check, ChevronRight, Layers3, Pause, Play, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import type { MaterialFinish } from '@forma3d/shared'
 import { patch, useStudioStore } from '../../store/studioStore'
+import { getVisibleProceduralParts } from '../viewport/ProceduralProductAssembly'
 const finishes: Record<MaterialFinish, string> = {
   matte: 'Lì',
   satin: 'Bán bóng',
@@ -26,10 +27,12 @@ function Slider({ label, v, change }: { label: string; v: number; change: (n: nu
 }
 export function InspectorPanel() {
   const s = useStudioStore()
+  if (!s.blueprint) return null
   if (!s.inspectorOpen) return <button className="glass reopen" title="Mở bảng tùy chỉnh" onClick={() => patch({ inspectorOpen: true })}>
     <SlidersHorizontal />
   </button>
-  const { parts, colorVariants, hotspots } = s.blueprint
+  const { colorVariants, hotspots } = s.blueprint
+  const parts = getVisibleProceduralParts(s.blueprint)
   const part = parts.find(p => p.id === s.selectedPartId) ?? parts[0]
   const m = { ...part.material, ...s.partOverrides[part.id] }
   const tab = s.activeInspectorTab

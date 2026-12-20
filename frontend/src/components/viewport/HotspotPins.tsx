@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useMemo } from 'react'
 import { Vector3 } from 'three'
 import { pinPosition, useStudioStore as useStudio } from '../../store/studioStore'
+import { getVisibleProceduralParts } from './ProceduralProductAssembly'
 
 const categories = {
   material: 'Chất liệu',
@@ -19,6 +20,7 @@ export function HotspotProjector() {
 
   useFrame(({ camera, size }) => {
     const s = useStudio.getState()
+    if (!s.blueprint) return
     const progress = s.renderSource === 'glb' ? 0 : s.explodeProgress
 
     if (s.showHotspots) {
@@ -45,15 +47,16 @@ export function HotspotProjector() {
     if (s.showDimensions && measureDomEl) {
       const { width, height, depth } = s.blueprint.dimensionsCm
       const scale = 2.2 / Math.max(width, height, depth)
+      const visibleParts = getVisibleProceduralParts(s.blueprint)
       const floor =
-        s.renderSource === 'glb'
+        s.renderSource === 'glb' || !visibleParts.length
           ? -1.1
           : Math.min(
-              ...s.blueprint.parts.map(
+              ...visibleParts.map(
                 (p) =>
                   p.position[1] +
                   p.explodeVector[1] * progress -
-                  p.scale[1] * (p.geometryType === 'torus' && p.id !== 'headband-arch' ? 1.15 : 0.5),
+                  Math.max(p.scale[1], p.geometryType === 'torus' ? p.scale[2] : 0) * 0.5,
               ),
             )
       vec.set(0, floor + height * scale + 0.14, 0).project(camera)
@@ -69,6 +72,7 @@ export function HotspotProjector() {
 
 export function HotspotOverlay() {
   const s = useStudio()
+  if (!s.blueprint) return null
   const { width, height, depth } = s.blueprint.dimensionsCm
 
   return (

@@ -10,18 +10,19 @@ import type {
   GenerationMode,
   JobRecord,
   ProductBlueprint,
+  ProductViewAngle,
 } from "@forma3d/shared";
 import { CONFIG, ensureStorageDirs } from "../config.js";
-import { analyzeProductImage } from "./imageAnalyzer.js";
+import { analyzeProductImageSet } from "./imageAnalyzer.js";
 import { buildFallbackBlueprint } from "./fallbackBlueprint.js";
 import {
   analyzeImageWithCodex,
   refineBlueprintWithCodex,
 } from "../agents/codexRunner.js";
 import {
-  applyUserRefinementWithDsh,
-  refineBlueprintWithDsh,
-} from "../agents/dshRunner.js";
+  refineBlueprintWithAntigravity,
+  tryApplyQuickRefinementWithAntigravity,
+} from "../agents/antigravityArchitect.js";
 import { generateExternalGlb } from "../providers/imageTo3dProviders.js";
 
 export type JobStreamEvent =
@@ -32,7 +33,9 @@ export type JobStreamEvent =
   | { type: "error"; data: { message: string } };
 
 export interface CreateJobInput {
-  filePath: string;
+  fileBuffer?: Buffer;
+  filePath?: string;
+  extraViews?: Partial<Record<"back" | "left" | "right", Buffer>>;
   originalName: string;
   mode: GenerationMode;
   provider: External3DProvider;
@@ -45,7 +48,18 @@ class JobManager {
   private readonly emitters = new Map<string, EventEmitter>();
 
   getJob(jobId: string): JobRecord | undefined {
-    return this.jobs.get(jobId);
+    const inMemory = this.jobs.get(jobId);
+    if (inMemory) return inMemory;
+    if (!/^[a-zA-Z0-9_-]+$/.test(jobId)) return undefined;
+    const diskPath = path.join(CONFIG.jobsDir, `${jobId}.json`);
+    if (!fs.existsSync(diskPath)) return undefined;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(diskPath, "utf8")) as JobRecord;
+      this.jobs.set(jobId, parsed);
+      return parsed;
+    } catch {
+      return undefined;
+    }
   }
 
   subscribe(jobId: string, listener: (event: JobStreamEvent) => void): () => void {
@@ -96,18 +110,73 @@ class JobManager {
     return fullStep;
   }
 
+  private updateTrace(
+    job: JobRecord,
+    stepId: string,
+    patch: Partial<Omit<AgentTraceStep, "id">>
+  ): AgentTraceStep {
+    const idx = job.trace.findIndex((s) => s.id === stepId);
+    const now = new Date().toISOString();
+    if (idx === -1) {
+      return this.pushTrace(job, {
+        agent: patch.agent || "system",
+        title: patch.title || "Cập nhật tiến trình",
+        status: patch.status || "done",
+        detail: patch.detail || "",
+        durationMs: patch.durationMs,
+      });
+    }
+    const existing = job.trace[idx];
+    const computedDuration =
+      patch.durationMs ??
+      (patch.status && patch.status !== "running"
+        ? Math.max(0, Date.now() - Date.parse(existing.timestamp))
+        : existing.durationMs);
+
+    const updated: AgentTraceStep = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      durationMs: computedDuration,
+    };
+    job.trace[idx] = updated;
+    job.updatedAt = now;
+    this.emit(job.id, { type: "trace", data: updated });
+    this.persistJob(job);
+    return updated;
+  }
+
   async createJob(input: CreateJobInput): Promise<JobRecord> {
     const jobId = uuidv4().slice(0, 12);
     const now = new Date().toISOString();
 
-    // Preprocess image synchronously before returning so frontend has immediate imageUrl
+    // Preprocess image(s) synchronously before returning so frontend has immediate imageUrl
     const sharpStart = Date.now();
-    const analyzed = await analyzeProductImage(input.filePath, jobId);
+    const sourceInput = input.fileBuffer ?? input.filePath;
+    if (!sourceInput) {
+      throw new Error("Thiếu dữ liệu ảnh đầu vào.");
+    }
+    const viewSet = await analyzeProductImageSet(
+      {
+        front: sourceInput,
+        ...input.extraViews,
+      },
+      jobId
+    );
+    const analyzed = viewSet.primary;
     const sharpDuration = Date.now() - sharpStart;
 
-    // Clean up raw multer temp file if different from normalized output
-    if (input.filePath !== analyzed.normalizedPath && fs.existsSync(input.filePath)) {
-      fs.rmSync(input.filePath, { force: true });
+    // Clean up raw temp file if a disk path was used (never fail the job on Windows file locks)
+    if (
+      input.filePath &&
+      input.filePath !== analyzed.normalizedPath &&
+      fs.existsSync(input.filePath)
+    ) {
+      try {
+        fs.rmSync(input.filePath, { force: true });
+      } catch {
+        // Non-fatal Windows temp cleanup
+      }
     }
 
     const job: JobRecord = {
@@ -116,6 +185,8 @@ class JobManager {
       provider: input.provider,
       status: "running",
       imageUrl: analyzed.publicUrl,
+      imageUrls: viewSet.urls,
+      viewCount: viewSet.viewCount,
       dominantColors: analyzed.dominantColors,
       aspectRatio: analyzed.aspectRatio,
       glbUrl: null,
@@ -130,23 +201,30 @@ class JobManager {
 
     this.pushTrace(job, {
       agent: "sharp",
-      title: "Tiền xử lý ảnh & Trích bảng màu",
+      title:
+        viewSet.viewCount > 1
+          ? `Tiền xử lý ${viewSet.viewCount} góc ảnh & Trích bảng màu`
+          : "Tiền xử lý ảnh & Trích bảng màu",
       status: "done",
-      detail: `Chuẩn hóa ${analyzed.width}×${analyzed.height}px (tỷ lệ ${analyzed.aspectRatio}:1), trích ${analyzed.dominantColors.length} màu chủ đạo (${analyzed.dominantColors.slice(0, 3).join(", ")}).`,
+      detail: `Chuẩn hóa ${analyzed.width}×${analyzed.height}px (tỷ lệ ${analyzed.aspectRatio}:1, ${viewSet.viewCount} góc nhìn), trích ${analyzed.dominantColors.length} màu chủ đạo (${analyzed.dominantColors.slice(0, 3).join(", ")}).`,
       durationMs: sharpDuration,
     });
 
     // Run async pipeline without blocking POST /api/jobs response
-    void this.runPipeline(job, analyzed.normalizedPath, input);
+    void this.runPipeline(job, viewSet.paths, input);
 
     return job;
   }
 
   private async runPipeline(
     job: JobRecord,
-    normalizedImagePath: string,
+    viewPaths: Partial<Record<ProductViewAngle, string>>,
     input: CreateJobInput
   ): Promise<void> {
+    const normalizedImagePath = viewPaths.front!;
+    const extraImagePaths = (["back", "left", "right"] as const)
+      .map((a) => viewPaths[a])
+      .filter((p): p is string => Boolean(p));
     try {
       if (input.mode === "fast-local") {
         const start = Date.now();
@@ -174,12 +252,12 @@ class JobManager {
       }
 
       // Stage 1: Codex Vision Analyst
-      this.pushTrace(job, {
+      const codexStep = this.pushTrace(job, {
         agent: "codex",
         title: "Codex Vision đang phân tích ảnh sản phẩm",
         status: "running",
         detail:
-          "Đọc hình ảnh trực tiếp qua codex.cmd exec -i để xác định hình khối, bộ phận, phối màu và điểm chú thích 3D...",
+          "Đọc hình ảnh trực tiếp qua codex.cmd exec -i (thường mất 30–90 giây tùy độ phức tạp ảnh)...",
       });
 
       let currentBlueprint: ProductBlueprint;
@@ -187,6 +265,7 @@ class JobManager {
         const codexRes = await analyzeImageWithCodex({
           jobId: job.id,
           imagePath: normalizedImagePath,
+          extraImagePaths,
           aspectRatio: job.aspectRatio,
           dominantColors: job.dominantColors,
           userPrompt: input.userPrompt,
@@ -194,8 +273,7 @@ class JobManager {
         currentBlueprint = codexRes.blueprint;
         job.blueprint = currentBlueprint;
         this.emit(job.id, { type: "blueprint", data: currentBlueprint });
-        this.pushTrace(job, {
-          agent: "codex",
+        this.updateTrace(job, codexStep.id, {
           title: "Codex Vision hoàn tất bản thiết kế 3D",
           status: "done",
           detail: codexRes.summary,
@@ -212,69 +290,56 @@ class JobManager {
         currentBlueprint = fallback;
         job.blueprint = fallback;
         this.emit(job.id, { type: "blueprint", data: fallback });
-        this.pushTrace(job, {
-          agent: "codex",
+        this.updateTrace(job, codexStep.id, {
           title: "Codex chuyển sang chế độ dự phòng cục bộ",
           status: "fallback",
           detail: `${err instanceof Error ? err.message : String(err)} — Đã tự động dựng bản 3D từ phân tích ảnh cục bộ.`,
         });
       }
 
-      // Stage 2: DeepSeek Harness 3D Architect & PBR Refinement
-      this.pushTrace(job, {
-        agent: "deepseek-harness",
-        title: "DeepSeek Harness đang tinh chỉnh PBR & Tách lớp",
+      // Stage 2: Antigravity 3D Architect (PBR, Exploded View & QA Normalization)
+      const agyStep = this.pushTrace(job, {
+        agent: "antigravity",
+        title: "Antigravity đang chuẩn hóa PBR & Tách lớp",
         status: "running",
         detail:
-          "Kiểm tra va chạm vector Exploded View, tinh chỉnh chất liệu PBR và tối ưu nội dung chú thích tiếng Việt...",
+          "Kiểm tra va chạm vector Exploded View, cân chỉnh chất liệu PBR và xác thực neo chú thích 3D...",
       });
 
-      try {
-        const dshRes = await refineBlueprintWithDsh({
-          blueprint: currentBlueprint,
-          dominantColors: job.dominantColors,
-          userPrompt: input.userPrompt,
-        });
-        currentBlueprint = dshRes.blueprint;
-        job.blueprint = currentBlueprint;
-        this.emit(job.id, { type: "blueprint", data: currentBlueprint });
-        this.pushTrace(job, {
-          agent: "deepseek-harness",
-          title: "DeepSeek Harness hoàn tất tinh chỉnh 3D",
-          status: "done",
-          detail: dshRes.summary,
-          durationMs: dshRes.durationMs,
-        });
-      } catch (err) {
-        const shortMsg =
-          err instanceof Error ? err.message.slice(0, 220) : String(err);
-        this.pushTrace(job, {
-          agent: "deepseek-harness",
-          title: "DeepSeek Harness tạm không khả dụng (giữ bản Codex)",
-          status: "fallback",
-          detail: `${shortMsg}`,
-        });
-      }
+      const agyRes = refineBlueprintWithAntigravity({
+        blueprint: currentBlueprint,
+        dominantColors: job.dominantColors,
+        userPrompt: input.userPrompt,
+      });
+      currentBlueprint = agyRes.blueprint;
+      job.blueprint = currentBlueprint;
+      this.emit(job.id, { type: "blueprint", data: currentBlueprint });
+      this.updateTrace(job, agyStep.id, {
+        title: "Antigravity hoàn tất chuẩn hóa 3D",
+        status: "done",
+        detail: agyRes.summary,
+        durationMs: agyRes.durationMs,
+      });
 
-      // Stage 3: Optional External Image-to-3D GLB Provider
+      // Stage 3: Optional External Image-to-3D GLB Provider (Single or Multi-View)
       if (input.mode === "hybrid-glb" && input.provider !== "none") {
-        this.pushTrace(job, {
+        const angleCount = Object.keys(viewPaths).length;
+        const glbStep = this.pushTrace(job, {
           agent: "image-to-3d",
-          title: `Đang sinh file .GLB qua ${input.provider.toUpperCase()}`,
+          title: `Đang sinh file .GLB ${angleCount > 1 ? `(${angleCount} góc) ` : ""}qua ${input.provider.toUpperCase()}`,
           status: "running",
-          detail: "Đang gửi ảnh và chờ dựng mesh 3D thật từ API bên ngoài...",
+          detail: `Đang gửi ${angleCount} góc ảnh và chờ dựng mesh 3D PBR chi tiết cao...`,
         });
 
         try {
           const glbRes = await generateExternalGlb({
             jobId: job.id,
-            imagePath: normalizedImagePath,
+            imagePaths: viewPaths,
             provider: input.provider,
             apiKeyOverride: input.providerKey,
             onProgress: (msg) => {
-              this.pushTrace(job, {
-                agent: "image-to-3d",
-                title: `Tiến độ ${input.provider.toUpperCase()}`,
+              this.updateTrace(job, glbStep.id, {
+                title: `Đang sinh file .GLB ${angleCount > 1 ? `(${angleCount} góc) ` : ""}qua ${input.provider.toUpperCase()}`,
                 status: "running",
                 detail: msg,
               });
@@ -285,16 +350,14 @@ class JobManager {
             type: "glb",
             data: { glbUrl: glbRes.publicUrl, provider: input.provider },
           });
-          this.pushTrace(job, {
-            agent: "image-to-3d",
+          this.updateTrace(job, glbStep.id, {
             title: `Đã tải xong file .GLB từ ${input.provider.toUpperCase()}`,
             status: "done",
-            detail: `File sẵn sàng tại ${glbRes.publicUrl}`,
+            detail: `Mesh 3D PBR (${glbRes.viewCount} góc) sẵn sàng tại ${glbRes.publicUrl}`,
             durationMs: glbRes.durationMs,
           });
         } catch (err) {
-          this.pushTrace(job, {
-            agent: "image-to-3d",
+          this.updateTrace(job, glbStep.id, {
             title: `Không thể tạo .GLB từ ${input.provider.toUpperCase()}`,
             status: "error",
             detail: `${err instanceof Error ? err.message : String(err)} — Tiếp tục hiển thị mô hình 3D tương tác AI.`,
@@ -320,54 +383,70 @@ class JobManager {
     jobId: string;
     blueprint: ProductBlueprint;
     instruction: string;
-    preferredAgent?: "deepseek-harness" | "codex";
+    preferredAgent?: "codex" | "antigravity";
   }): Promise<{ blueprint: ProductBlueprint; traceStep: AgentTraceStep }> {
-    const preferred = params.preferredAgent || "deepseek-harness";
+    const preferred = params.preferredAgent || "codex";
     const job = this.jobs.get(params.jobId);
 
-    const tryAgent = async (
-      agent: "deepseek-harness" | "codex"
-    ): Promise<{ blueprint: ProductBlueprint; durationMs: number; summary: string }> => {
-      if (agent === "deepseek-harness") {
-        return applyUserRefinementWithDsh({
+    let usedAgent: AgentName = preferred;
+    let status: AgentStepStatus = "done";
+    let result: { blueprint: ProductBlueprint; durationMs: number; summary: string };
+
+    if (preferred === "antigravity") {
+      const quick = tryApplyQuickRefinementWithAntigravity({
+        blueprint: params.blueprint,
+        instruction: params.instruction,
+      });
+      if (quick) {
+        result = quick;
+      } else {
+        usedAgent = "codex";
+        result = await refineBlueprintWithCodex({
+          jobId: params.jobId,
           blueprint: params.blueprint,
           instruction: params.instruction,
         });
       }
-      return refineBlueprintWithCodex({
-        jobId: params.jobId,
-        blueprint: params.blueprint,
-        instruction: params.instruction,
-      });
-    };
-
-    const primary: "deepseek-harness" | "codex" = preferred;
-    const secondary: "deepseek-harness" | "codex" =
-      preferred === "deepseek-harness" ? "codex" : "deepseek-harness";
-
-    let usedAgent: AgentName = primary;
-    let status: AgentStepStatus = "done";
-    let result: { blueprint: ProductBlueprint; durationMs: number; summary: string };
-
-    try {
-      result = await tryAgent(primary);
-    } catch (primaryErr) {
-      usedAgent = secondary;
-      status = "fallback";
+    } else {
       try {
-        result = await tryAgent(secondary);
-        result.summary = `${primary} tạm gián đoạn (${primaryErr instanceof Error ? primaryErr.message.slice(0, 100) : "lỗi"}) → ${result.summary}`;
-      } catch (secondaryErr) {
-        throw new Error(
-          `Cả ${primary} và ${secondary} đều không thể tinh chỉnh lúc này: ${secondaryErr instanceof Error ? secondaryErr.message : String(secondaryErr)}`
-        );
+        const codexOut = await refineBlueprintWithCodex({
+          jobId: params.jobId,
+          blueprint: params.blueprint,
+          instruction: params.instruction,
+        });
+        const normalized = refineBlueprintWithAntigravity({
+          blueprint: codexOut.blueprint,
+          dominantColors: job?.dominantColors || [],
+          userPrompt: params.instruction,
+        });
+        result = {
+          blueprint: normalized.blueprint,
+          durationMs: codexOut.durationMs,
+          summary: codexOut.summary,
+        };
+      } catch (codexErr) {
+        const quick = tryApplyQuickRefinementWithAntigravity({
+          blueprint: params.blueprint,
+          instruction: params.instruction,
+        });
+        if (!quick) {
+          throw new Error(
+            `Codex không thể tinh chỉnh lúc này: ${codexErr instanceof Error ? codexErr.message : String(codexErr)}`
+          );
+        }
+        usedAgent = "antigravity";
+        status = "fallback";
+        result = {
+          ...quick,
+          summary: `Codex tạm gián đoạn → ${quick.summary}`,
+        };
       }
     }
 
     const traceStep: AgentTraceStep = {
       id: `step-${uuidv4().slice(0, 8)}`,
       agent: usedAgent,
-      title: `Tinh chỉnh AI (${usedAgent === "deepseek-harness" ? "DeepSeek Harness" : "Codex"})`,
+      title: `Tinh chỉnh AI (${usedAgent === "antigravity" ? "Antigravity" : "Codex"})`,
       status,
       detail: result.summary,
       durationMs: result.durationMs,

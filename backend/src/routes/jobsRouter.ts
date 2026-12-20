@@ -8,13 +8,13 @@ import {
   type External3DProvider,
   type GenerationMode,
 } from "@forma3d/shared";
-import { CONFIG, detectEnvironmentHealth, ensureStorageDirs } from "../config.js";
+import { CONFIG, detectEnvironmentHealth, ensureStorageDirs, getDefaultGlbProvider } from "../config.js";
 import { jobManager, type JobStreamEvent } from "../services/jobManager.js";
 
 ensureStorageDirs();
 
 const upload = multer({
-  dest: CONFIG.uploadsDir,
+  storage: multer.memoryStorage(),
   limits: {
     fileSize: 15 * 1024 * 1024, // 15MB
   },
@@ -35,8 +35,8 @@ const upload = multer({
 });
 
 const ModeSchema = z
-  .enum(["hybrid-instant", "hybrid-glb", "fast-local"])
-  .default("hybrid-instant");
+  .enum(["auto", "hybrid-instant", "hybrid-glb", "fast-local"])
+  .default("auto");
 
 const ProviderSchema = z
   .enum(["none", "fal", "tripo", "meshy"])
@@ -45,7 +45,7 @@ const ProviderSchema = z
 const RefineBodySchema = z.object({
   instruction: z.string().min(2).max(1000),
   blueprint: ProductBlueprintSchema,
-  preferredAgent: z.enum(["deepseek-harness", "codex"]).optional(),
+  preferredAgent: z.enum(["codex", "antigravity"]).optional(),
 });
 
 export const jobsRouter = Router();
@@ -58,29 +58,57 @@ jobsRouter.get("/samples", (_req: Request, res: Response) => {
   res.json({ samples: SAMPLE_PRODUCTS });
 });
 
+const uploadViews = upload.fields([
+  { name: "image", maxCount: 1 },
+  { name: "front", maxCount: 1 },
+  { name: "back", maxCount: 1 },
+  { name: "left", maxCount: 1 },
+  { name: "right", maxCount: 1 },
+]);
+
 jobsRouter.post(
   "/jobs",
-  upload.single("image"),
+  uploadViews,
   async (req: Request, res: Response) => {
     try {
-      if (!req.file) {
-        res.status(400).json({ error: "Vui lòng tải lên 1 hình ảnh sản phẩm." });
+      const files = (req.files || {}) as Record<string, Express.Multer.File[]>;
+      const frontFile = files.front?.[0] ?? files.image?.[0];
+      if (!frontFile) {
+        res.status(400).json({ error: "Vui lòng tải lên ít nhất 1 ảnh chính diện sản phẩm." });
         return;
       }
 
-      const mode: GenerationMode = ModeSchema.parse(req.body?.mode);
-      const provider: External3DProvider = ProviderSchema.parse(
+      const extraViews: Partial<Record<"back" | "left" | "right", Buffer>> = {};
+      if (files.back?.[0]) extraViews.back = files.back[0].buffer;
+      if (files.left?.[0]) extraViews.left = files.left[0].buffer;
+      if (files.right?.[0]) extraViews.right = files.right[0].buffer;
+
+      const requestedMode: GenerationMode = ModeSchema.parse(req.body?.mode);
+      const requestedProvider: External3DProvider = ProviderSchema.parse(
         req.body?.provider
       );
+      const effectiveProvider: External3DProvider =
+        requestedProvider !== "none"
+          ? requestedProvider
+          : requestedMode === "auto" || requestedMode === "hybrid-glb"
+            ? getDefaultGlbProvider()
+            : "none";
+      const mode: GenerationMode =
+        requestedMode === "auto"
+          ? effectiveProvider !== "none"
+            ? "hybrid-glb"
+            : "hybrid-instant"
+          : requestedMode;
       const userPrompt =
         typeof req.body?.prompt === "string" ? req.body.prompt.trim() : undefined;
       const providerKeyHeader = req.header("x-provider-key")?.trim();
 
       const job = await jobManager.createJob({
-        filePath: req.file.path,
-        originalName: path.basename(req.file.originalname || "product.png"),
+        fileBuffer: frontFile.buffer,
+        extraViews,
+        originalName: path.basename(frontFile.originalname || "product.png"),
         mode,
-        provider,
+        provider: effectiveProvider,
         providerKey: providerKeyHeader,
         userPrompt,
       });
@@ -150,16 +178,27 @@ jobsRouter.get("/jobs/:id/stream", (req: Request, res: Response) => {
     return;
   }
 
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(": keepalive\n\n");
+    }
+  }, 15000);
+
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+
   const unsubscribe = jobManager.subscribe(id, (event) => {
     sendEvent(event);
     if (event.type === "done" || event.type === "error") {
-      unsubscribe();
+      cleanup();
       res.end();
     }
   });
 
   req.on("close", () => {
-    unsubscribe();
+    cleanup();
   });
 });
 

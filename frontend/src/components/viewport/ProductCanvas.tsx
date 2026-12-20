@@ -11,15 +11,17 @@ import { HotspotOverlay, HotspotProjector } from './HotspotPins'
 
 function download(blob: Blob, ext: string) {
   const a = document.createElement('a')
-  const slug = current().blueprint.productName.normalize('NFD').toLowerCase().replace(/đ/g, 'd').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-  a.href = URL.createObjectURL(blob);
-  a.download = 'forma3d-' + slug + '.' + ext;
+  const name = current().blueprint?.productName || 'studio'
+  const slug = name.normalize('NFD').toLowerCase().replace(/đ/g, 'd').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'forma3d-' + slug + '.' + ext
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 function Scene() {
   const ref = useRef<Group>(null)
   const { gl, scene, camera } = useThree()
+  const blueprint = useStudioStore(s => s.blueprint)
   const source = useStudioStore(s => s.renderSource === 'glb' ? s.glbUrl : null)
   useEffect(() => {
     sceneActions.capturePng = () => {
@@ -30,6 +32,7 @@ function Scene() {
       try {
         const group = ref.current
         if (!group?.children.length) throw Error()
+        group.updateMatrixWorld(true)
         const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
         const data = await new GLTFExporter().parseAsync(group, { binary: true })
         download(new Blob([data as ArrayBuffer], { type: 'model/gltf-binary' }), 'glb')
@@ -39,7 +42,7 @@ function Scene() {
     }
     return () => { delete sceneActions.capturePng; delete sceneActions.exportGlb }
   }, [gl, scene, camera])
-  return <><StudioEnvironment />{source ? <group ref={ref}><GlbProductLoader url={source} /></group> : <ProceduralProductAssembly exportGroupRef={ref} />}<HotspotProjector /><CameraRig /></>
+  return <><StudioEnvironment />{source ? <group ref={ref}><GlbProductLoader url={source} /></group> : blueprint ? <ProceduralProductAssembly exportGroupRef={ref} /> : null}{blueprint && <HotspotProjector />}<CameraRig /></>
 }
 export function ProductCanvas() {
   return <>

@@ -1,5 +1,5 @@
-import { create } from 'zustand'
-import { SAMPLE_PRODUCTS, type AgentTraceStep, type External3DProvider, type HealthResponse, type PartMaterial, type ProductBlueprint, type Vec3 } from '@forma3d/shared'
+import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import { SAMPLE_PRODUCTS, type AgentTraceStep, type External3DProvider, type HealthResponse, type LightingPreset, type PartMaterial, type ProductBlueprint, type Vec3 } from '@forma3d/shared'
 
 type Settings = { provider: External3DProvider; apiKey: string }
 function readSettings(): Settings {
@@ -12,11 +12,11 @@ function readSettings(): Settings {
 type Camera = 'hero' | 'front' | 'side' | 'top' | 'back'
 function product(blueprint: ProductBlueprint) {
   return {
-    blueprint,
-    lightingPreset: blueprint.lightingPreset,
+    blueprint: blueprint as ProductBlueprint | null,
+    lightingPreset: blueprint.lightingPreset as LightingPreset,
     selectedPartId: null as string | null,
     hoveredPartId: null as string | null,
-    activeVariantId: blueprint.colorVariants[0]?.id as string | null,
+    activeVariantId: (blueprint.colorVariants[0]?.id ?? null) as string | null,
     partOverrides: {} as Record<string, Partial<PartMaterial>>,
     activeHotspotId: null as string | null,
     cameraFocusTarget: null as Vec3 | null,
@@ -33,7 +33,18 @@ export function pinPosition(bp: ProductBlueprint, id: string, progress: number) 
   return pin.position.map((v, i) => v + (part?.explodeVector[i] ?? 0) * progress) as Vec3
 }
 const initial = {
-  ...product(SAMPLE_PRODUCTS[0]),
+  blueprint: null as ProductBlueprint | null,
+  lightingPreset: 'luxury-dark' as LightingPreset,
+  selectedPartId: null as string | null,
+  hoveredPartId: null as string | null,
+  activeVariantId: null as string | null,
+  partOverrides: {} as Record<string, Partial<PartMaterial>>,
+  activeHotspotId: null as string | null,
+  cameraFocusTarget: null as Vec3 | null,
+  cameraPreset: 'hero' as Camera,
+  explodeProgress: 0,
+  isExplodeAnimating: false,
+  renderSource: 'procedural' as 'procedural' | 'glb',
   samples: SAMPLE_PRODUCTS,
   activeJobId: null as string | null,
   uploadedImageUrl: null as string | null,
@@ -49,7 +60,7 @@ const initial = {
   isProcessing: false,
   isRefining: false,
   errorBanner: null as string | null,
-  inspectorOpen: true,
+  inspectorOpen: false,
   activeInspectorTab: 'materials' as 'materials' | 'structure' | 'studio',
   traceDrawerOpen: false,
   uploadModalOpen: false,
@@ -72,13 +83,38 @@ const factory = (set: (patch: Partial<typeof initial>) => void, get: () => typeo
       glbUrl: null,
       traceSteps: [],
       sampleDrawerOpen: false,
+      inspectorOpen: typeof window === 'undefined' ? true : window.innerWidth > 900,
       isProcessing: false,
       isRefining: false,
       cameraResetNonce: get().cameraResetNonce + 1
     })
   },
+  clearProduct() {
+    set({
+      blueprint: null,
+      lightingPreset: 'luxury-dark',
+      selectedPartId: null,
+      hoveredPartId: null,
+      activeVariantId: null,
+      partOverrides: {},
+      activeHotspotId: null,
+      cameraFocusTarget: null,
+      explodeProgress: 0,
+      isExplodeAnimating: false,
+      activeJobId: null,
+      uploadedImageUrl: null,
+      glbUrl: null,
+      renderSource: 'procedural',
+      inspectorOpen: false,
+      sampleDrawerOpen: false,
+      traceDrawerOpen: false,
+      cameraResetNonce: get().cameraResetNonce + 1
+    })
+  },
   applyColorVariant(id: string) {
-    const variant = get().blueprint.colorVariants.find(v => v.id === id)
+    const bp = get().blueprint
+    if (!bp) return
+    const variant = bp.colorVariants.find(v => v.id === id)
     if (!variant) return
     const partOverrides = { ...get().partOverrides }
     for (const { partId, ...values } of variant.partColors) partOverrides[partId] = { ...partOverrides[partId], ...values }
@@ -89,7 +125,8 @@ const factory = (set: (patch: Partial<typeof initial>) => void, get: () => typeo
     set({ partOverrides: { ...old, [id]: { ...old[id], ...patch } }, activeVariantId: null })
   },
   resetMaterials() {
-    set({ partOverrides: {}, activeVariantId: get().blueprint.colorVariants[0].id })
+    const bp = get().blueprint
+    set({ partOverrides: {}, activeVariantId: bp?.colorVariants[0]?.id ?? null })
   },
   setExplodeProgress(v: number) {
     set({ explodeProgress: Math.min(1, Math.max(0, v)), isExplodeAnimating: false })
@@ -97,7 +134,7 @@ const factory = (set: (patch: Partial<typeof initial>) => void, get: () => typeo
   toggleExplodeAnimation() { set({ isExplodeAnimating: !get().isExplodeAnimating }) },
   selectHotspot(id: string | null) {
     const s = get()
-    const target = id ? pinPosition(s.blueprint, id, s.renderSource === 'glb' ? 0 : s.explodeProgress) : null
+    const target = id && s.blueprint ? pinPosition(s.blueprint, id, s.renderSource === 'glb' ? 0 : s.explodeProgress) : null
     set({
       activeHotspotId: target ? id : null,
       cameraFocusTarget: target,
@@ -129,6 +166,19 @@ const factory = (set: (patch: Partial<typeof initial>) => void, get: () => typeo
     })
   }
 })
-export const useStudioStore = create<ReturnType<typeof factory>>(factory)
+type StudioState = ReturnType<typeof factory>
+type StudioStore = UseBoundStore<StoreApi<StudioState>>
+const viteHot = (import.meta as ImportMeta & { hot?: { data?: { store?: StudioStore }; dispose: (cb: (data: { store?: StudioStore }) => void) => void } }).hot
+const HMR_STORE_KEY = Symbol.for('forma3d.studioStore')
+const globalStoreHost = globalThis as typeof globalThis & { [HMR_STORE_KEY]?: StudioStore }
+export const useStudioStore: StudioStore =
+  (viteHot ? globalStoreHost[HMR_STORE_KEY] ?? viteHot.data?.store : undefined) ??
+  create<StudioState>(factory)
+if (viteHot) {
+  globalStoreHost[HMR_STORE_KEY] = useStudioStore
+  viteHot.dispose((data) => {
+    data.store = useStudioStore
+  })
+}
 export const patch = useStudioStore.setState
 export const current = useStudioStore.getState

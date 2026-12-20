@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { External3DProvider } from "@forma3d/shared";
+import type { External3DProvider, ProductViewAngle } from "@forma3d/shared";
 import { CONFIG, ensureStorageDirs } from "../config.js";
 
 export interface ExternalGlbResult {
   glbPath: string;
   publicUrl: string;
   provider: External3DProvider;
+  viewCount: number;
   durationMs: number;
 }
 
@@ -46,26 +47,54 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function orderedImagePaths(
+  imagePaths: Partial<Record<ProductViewAngle, string>>
+): string[] {
+  const list: string[] = [];
+  for (const angle of ["front", "back", "left", "right"] as const) {
+    const p = imagePaths[angle];
+    if (p) list.push(p);
+  }
+  return list;
+}
+
 async function runFalTrellis(
-  imagePath: string,
+  imagePaths: Partial<Record<ProductViewAngle, string>>,
   apiKey: string,
   destPath: string,
   onProgress?: (msg: string) => void
 ): Promise<void> {
-  const dataUri = imageFileToDataUri(imagePath);
-  onProgress?.("Đang gửi ảnh đến Fal.ai TRELLIS...");
+  const ordered = orderedImagePaths(imagePaths);
+  const isMulti = ordered.length > 1;
+  const endpoint = isMulti
+    ? "https://queue.fal.run/fal-ai/trellis/multi"
+    : "https://queue.fal.run/fal-ai/trellis";
 
-  const submitRes = await fetch("https://queue.fal.run/fal-ai/trellis", {
+  onProgress?.(
+    isMulti
+      ? `Đang gửi ${ordered.length} góc ảnh đến Fal.ai TRELLIS Multi-View...`
+      : "Đang gửi ảnh đến Fal.ai TRELLIS..."
+  );
+
+  const payload = isMulti
+    ? {
+        image_urls: ordered.map(imageFileToDataUri),
+        texture_size: 1024,
+        mesh_simplify: 0.95,
+      }
+    : {
+        image_url: imageFileToDataUri(ordered[0]),
+        texture_size: 1024,
+        mesh_simplify: 0.95,
+      };
+
+  const submitRes = await fetch(endpoint, {
     method: "POST",
     headers: {
       Authorization: `Key ${apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      image_url: dataUri,
-      texture_size: 1024,
-      mesh_simplify: 0.95,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!submitRes.ok) {
@@ -87,14 +116,16 @@ async function runFalTrellis(
     throw new Error("Phản hồi Fal.ai không chứa status_url/response_url.");
   }
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     await sleep(3000);
     const stRes = await fetch(submitted.status_url, {
       headers: { Authorization: `Key ${apiKey}` },
     });
     if (!stRes.ok) continue;
     const st = (await stRes.json()) as { status?: string };
-    onProgress?.(`Fal.ai TRELLIS: ${st.status || "IN_PROGRESS"}`);
+    onProgress?.(
+      `Fal.ai TRELLIS${isMulti ? " Multi-View" : ""}: ${st.status || "IN_PROGRESS"}`
+    );
     if (st.status === "COMPLETED") {
       const finalRes = await fetch(submitted.response_url, {
         headers: { Authorization: `Key ${apiKey}` },
@@ -115,13 +146,10 @@ async function runFalTrellis(
   throw new Error("Fal.ai TRELLIS quá thời gian chờ.");
 }
 
-async function runTripo3D(
+async function uploadToTripo(
   imagePath: string,
-  apiKey: string,
-  destPath: string,
-  onProgress?: (msg: string) => void
-): Promise<void> {
-  onProgress?.("Đang tải ảnh lên Tripo3D...");
+  apiKey: string
+): Promise<string> {
   const form = new FormData();
   const blob = new Blob([fs.readFileSync(imagePath)], { type: "image/png" });
   form.append("file", blob, path.basename(imagePath));
@@ -139,6 +167,53 @@ async function runTripo3D(
   };
   const imageToken = uploadJson.data?.image_token;
   if (!imageToken) throw new Error("Tripo3D không trả về image_token.");
+  return imageToken;
+}
+
+async function runTripo3D(
+  imagePaths: Partial<Record<ProductViewAngle, string>>,
+  apiKey: string,
+  destPath: string,
+  onProgress?: (msg: string) => void
+): Promise<void> {
+  const ordered = orderedImagePaths(imagePaths);
+  const isMulti = ordered.length > 1;
+  onProgress?.(
+    isMulti
+      ? `Đang tải ${ordered.length} góc ảnh lên Tripo3D Multi-View...`
+      : "Đang tải ảnh lên Tripo3D..."
+  );
+
+  let taskBody: Record<string, unknown>;
+  if (isMulti) {
+    // Tripo v2 multiview_to_model expects positional [front, left, back, right] slots
+    const slots: Array<Record<string, string>> = [];
+    for (const angle of ["front", "left", "back", "right"] as const) {
+      const p = imagePaths[angle];
+      if (p) {
+        const token = await uploadToTripo(p, apiKey);
+        slots.push({ type: "png", file_token: token });
+      } else {
+        slots.push({});
+      }
+    }
+    taskBody = {
+      type: "multiview_to_model",
+      files: slots,
+      texture: true,
+      pbr: true,
+      texture_quality: "detailed",
+    };
+  } else {
+    const token = await uploadToTripo(ordered[0], apiKey);
+    taskBody = {
+      type: "image_to_model",
+      file: { type: "png", file_token: token },
+      texture: true,
+      pbr: true,
+      texture_quality: "detailed",
+    };
+  }
 
   const taskRes = await fetch("https://api.tripo3d.ai/v2/openapi/task", {
     method: "POST",
@@ -146,10 +221,7 @@ async function runTripo3D(
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      type: "image_to_model",
-      file: { type: "png", file_token: imageToken },
-    }),
+    body: JSON.stringify(taskBody),
   });
   if (!taskRes.ok) {
     throw new Error(`Tripo3D task lỗi HTTP ${taskRes.status}`);
@@ -158,7 +230,7 @@ async function runTripo3D(
   const taskId = taskJson.data?.task_id;
   if (!taskId) throw new Error("Tripo3D không trả về task_id.");
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     await sleep(3000);
     const pollRes = await fetch(
       `https://api.tripo3d.ai/v2/openapi/task/${taskId}`,
@@ -174,7 +246,7 @@ async function runTripo3D(
     };
     const status = pollJson.data?.status;
     onProgress?.(
-      `Tripo3D: ${status || "running"} (${pollJson.data?.progress ?? 0}%)`
+      `Tripo3D${isMulti ? " Multi-View" : ""}: ${status || "running"} (${pollJson.data?.progress ?? 0}%)`
     );
     if (status === "success") {
       const url =
@@ -192,24 +264,42 @@ async function runTripo3D(
 }
 
 async function runMeshy(
-  imagePath: string,
+  imagePaths: Partial<Record<ProductViewAngle, string>>,
   apiKey: string,
   destPath: string,
   onProgress?: (msg: string) => void
 ): Promise<void> {
-  onProgress?.("Đang gửi ảnh đến Meshy Image-to-3D...");
-  const dataUri = imageFileToDataUri(imagePath);
+  const ordered = orderedImagePaths(imagePaths);
+  const isMulti = ordered.length > 1;
+  const endpoint = isMulti
+    ? "https://api.meshy.ai/openapi/v1/multi-image-to-3d"
+    : "https://api.meshy.ai/openapi/v1/image-to-3d";
 
-  const createRes = await fetch("https://api.meshy.ai/openapi/v1/image-to-3d", {
+  onProgress?.(
+    isMulti
+      ? `Đang gửi ${ordered.length} góc ảnh đến Meshy Multi-Image PBR...`
+      : "Đang gửi ảnh đến Meshy Image-to-3D..."
+  );
+
+  const payload = isMulti
+    ? {
+        image_urls: ordered.map(imageFileToDataUri),
+        should_texture: true,
+        enable_pbr: true,
+      }
+    : {
+        image_url: imageFileToDataUri(ordered[0]),
+        should_texture: true,
+        enable_pbr: true,
+      };
+
+  const createRes = await fetch(endpoint, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      image_url: dataUri,
-      enable_pbr: true,
-    }),
+    body: JSON.stringify(payload),
   });
   if (!createRes.ok) {
     throw new Error(`Meshy trả về lỗi HTTP ${createRes.status}`);
@@ -218,12 +308,11 @@ async function runMeshy(
   const taskId = created.result;
   if (!taskId) throw new Error("Meshy không trả về task ID.");
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     await sleep(3000);
-    const pollRes = await fetch(
-      `https://api.meshy.ai/openapi/v1/image-to-3d/${taskId}`,
-      { headers: { Authorization: `Bearer ${apiKey}` } }
-    );
+    const pollRes = await fetch(`${endpoint}/${taskId}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
     if (!pollRes.ok) continue;
     const pollJson = (await pollRes.json()) as {
       status?: string;
@@ -231,7 +320,7 @@ async function runMeshy(
       model_urls?: { glb?: string };
     };
     onProgress?.(
-      `Meshy: ${pollJson.status || "IN_PROGRESS"} (${pollJson.progress ?? 0}%)`
+      `Meshy${isMulti ? " Multi-Image" : ""}: ${pollJson.status || "IN_PROGRESS"} (${pollJson.progress ?? 0}%)`
     );
     if (pollJson.status === "SUCCEEDED") {
       const glbUrl = pollJson.model_urls?.glb;
@@ -249,13 +338,18 @@ async function runMeshy(
 
 export async function generateExternalGlb(params: {
   jobId: string;
-  imagePath: string;
+  imagePaths: Partial<Record<ProductViewAngle, string>>;
   provider: External3DProvider;
   apiKeyOverride?: string;
   onProgress?: (message: string) => void;
 }): Promise<ExternalGlbResult> {
   if (params.provider === "none") {
     throw new Error("Chưa chọn nhà cung cấp Image-to-3D (.glb).");
+  }
+
+  const ordered = orderedImagePaths(params.imagePaths);
+  if (!ordered.length) {
+    throw new Error("Thiếu ảnh sản phẩm để gửi tới dịch vụ dựng .glb.");
   }
 
   const apiKey = resolveApiKey(params.provider, params.apiKeyOverride);
@@ -271,17 +365,18 @@ export async function generateExternalGlb(params: {
   const destPath = path.join(CONFIG.modelsDir, filename);
 
   if (params.provider === "fal") {
-    await runFalTrellis(params.imagePath, apiKey, destPath, params.onProgress);
+    await runFalTrellis(params.imagePaths, apiKey, destPath, params.onProgress);
   } else if (params.provider === "tripo") {
-    await runTripo3D(params.imagePath, apiKey, destPath, params.onProgress);
+    await runTripo3D(params.imagePaths, apiKey, destPath, params.onProgress);
   } else if (params.provider === "meshy") {
-    await runMeshy(params.imagePath, apiKey, destPath, params.onProgress);
+    await runMeshy(params.imagePaths, apiKey, destPath, params.onProgress);
   }
 
   return {
     glbPath: destPath,
     publicUrl: `/assets/models/${filename}`,
     provider: params.provider,
+    viewCount: ordered.length,
     durationMs: Date.now() - startedAt,
   };
 }

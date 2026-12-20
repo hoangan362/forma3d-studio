@@ -125,14 +125,15 @@ export const ProductBlueprintSchema = z.object({
 });
 export type ProductBlueprint = z.infer<typeof ProductBlueprintSchema>;
 
-export type GenerationMode = "hybrid-instant" | "hybrid-glb" | "fast-local";
+export type GenerationMode = "auto" | "hybrid-instant" | "hybrid-glb" | "fast-local";
 export type External3DProvider = "none" | "fal" | "tripo" | "meshy";
+export type ProductViewAngle = "front" | "back" | "left" | "right";
 
 export type AgentName =
   | "system"
   | "sharp"
   | "codex"
-  | "deepseek-harness"
+  | "antigravity"
   | "image-to-3d";
 
 export type AgentStepStatus =
@@ -159,6 +160,8 @@ export interface JobRecord {
   provider: External3DProvider;
   status: "queued" | "running" | "ready" | "error";
   imageUrl: string;
+  imageUrls?: Partial<Record<ProductViewAngle, string>>;
+  viewCount?: number;
   dominantColors: string[];
   aspectRatio: number;
   glbUrl: string | null;
@@ -172,13 +175,14 @@ export interface JobRecord {
 export interface HealthResponse {
   ok: boolean;
   codexAvailable: boolean;
-  dshAvailable: boolean;
-  dshModel: string | null;
+  antigravityAvailable: boolean;
+  antigravityEngine: string;
   configuredProviders: External3DProvider[];
+  defaultGlbProvider: External3DProvider;
 }
 
 export interface RefineRequest {
   instruction: string;
   blueprint: ProductBlueprint;
-  preferredAgent?: "deepseek-harness" | "codex";
+  preferredAgent?: "codex" | "antigravity";
 }

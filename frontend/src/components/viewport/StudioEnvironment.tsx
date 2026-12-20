@@ -1,5 +1,6 @@
 import { ContactShadows, Edges, Environment, Grid, Lightformer } from '@react-three/drei'
 import { useStudioStore as useStudio } from '../../store/studioStore'
+import { getVisibleProceduralParts } from './ProceduralProductAssembly'
 const presets = {
   'studio-bright': ['#646971', '#ffffff', '#dbeaff', 2.4, 1.5, 1],
   'luxury-dark': ['#0b0c10', '#ffe4c7', '#adccff', 1, 3, .22],
@@ -10,9 +11,10 @@ export function StudioEnvironment() {
   const { lightingPreset, backdropStyle, blueprint, showDimensions, explodeProgress, renderSource } = useStudio()
   const [bg, key, rim, a, b, c] = presets[lightingPreset]
   const progress = renderSource === 'glb' ? 0 : explodeProgress
-  const floor = renderSource === 'glb' ? -1.1 : Math.min(...blueprint.parts.map(p => p.position[1] + p.explodeVector[1] * progress - p.scale[1] * (p.geometryType === 'torus' && p.id !== 'headband-arch' ? 1.15 : .5)))
-  const { width, height, depth } = blueprint.dimensionsCm
-  const size = 2.2 / Math.max(width, height, depth)
+  const visibleParts = blueprint ? getVisibleProceduralParts(blueprint) : []
+  const floor = renderSource === 'glb' || !visibleParts.length ? -1.1 : Math.min(...visibleParts.map(p => p.position[1] + p.explodeVector[1] * progress - Math.max(p.scale[1], p.geometryType === 'torus' ? p.scale[2] : 0) * .5))
+  const dims = blueprint?.dimensionsCm
+  const size = dims ? 2.2 / Math.max(dims.width, dims.height, dims.depth) : 1
   return <>
     <color attach="background" args={[bg]} />
     <fog attach="fog" args={[bg, 6, 16]} />
@@ -44,8 +46,8 @@ export function StudioEnvironment() {
         <planeGeometry args={[60, 60]} />
         <meshStandardMaterial color={bg} roughness={.32} metalness={.25} />
       </mesh>}
-      {showDimensions && <mesh position-y={height * size / 2}>
-        <boxGeometry args={[width * size, height * size, depth * size]} />
+      {showDimensions && dims && <mesh position-y={dims.height * size / 2}>
+        <boxGeometry args={[dims.width * size, dims.height * size, dims.depth * size]} />
         <meshBasicMaterial visible={false} />
         <Edges color="#f59e0b" />
       </mesh>}

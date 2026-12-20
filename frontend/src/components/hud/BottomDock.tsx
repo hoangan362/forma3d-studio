@@ -1,12 +1,22 @@
-import { Boxes, Layers3, MapPin, Orbit, Headphones, Watch, Amphora } from 'lucide-react'
+import { Boxes, Layers3, MapPin, Orbit, Headphones, Watch, Amphora, Keyboard, Footprints, ShoppingBag } from 'lucide-react'
 import { patch, useStudioStore } from '../../store/studioStore'
+
+function categoryIcon(cat: string) {
+  if (cat === 'audio') return Headphones
+  if (cat === 'watch') return Watch
+  if (cat === 'electronics') return Keyboard
+  if (cat === 'footwear') return Footprints
+  if (cat === 'bag') return ShoppingBag
+  return Amphora
+}
+
 export function BottomDock() {
   const s = useStudioStore()
   return <footer className="glass">
     {s.sampleDrawerOpen && <div className="glass samples list">
       {s.samples.map(b => {
-        const Icon = b.category === 'audio' ? Headphones : b.category === 'watch' ? Watch : Amphora
-        return <button key={b.id} aria-pressed={s.blueprint.id === b.id} onClick={() => s.selectSample(b.id)}>
+        const Icon = categoryIcon(b.category)
+        return <button key={b.id} aria-pressed={s.blueprint?.id === b.id} onClick={() => s.selectSample(b.id)}>
           <Icon />
           {b.productName}
         </button>
@@ -24,11 +34,11 @@ export function BottomDock() {
     <button title="Tự xoay" aria-pressed={s.autoRotate} onClick={() => patch({ autoRotate: !s.autoRotate })}>
       <Orbit />
     </button>
-    <button title="Tách lớp" disabled={s.renderSource === 'glb'} aria-pressed={s.explodeProgress > 0} onClick={() => s.setExplodeProgress(s.explodeProgress > 0 ? 0 : 1)}>
+    <button title="Tách lớp" disabled={!s.blueprint || s.renderSource === 'glb'} aria-pressed={s.explodeProgress > 0} onClick={() => s.setExplodeProgress(s.explodeProgress > 0 ? 0 : 1)}>
       <Layers3 />
       <span>Tách lớp</span>
     </button>
-    <button title="Chú thích" aria-pressed={s.showHotspots} onClick={() => { s.selectHotspot(null); patch({ showHotspots: !s.showHotspots }) }}>
+    <button title="Chú thích" disabled={!s.blueprint} aria-pressed={s.showHotspots} onClick={() => { s.selectHotspot(null); patch({ showHotspots: !s.showHotspots }) }}>
       <MapPin />
       <span>Chú thích</span>
     </button>

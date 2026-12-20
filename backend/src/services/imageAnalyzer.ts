@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
+import type { ProductViewAngle } from "@forma3d/shared";
 import { CONFIG, ensureStorageDirs } from "../config.js";
 
 export interface AnalyzedImage {
@@ -9,6 +11,13 @@ export interface AnalyzedImage {
   height: number;
   aspectRatio: number;
   dominantColors: string[];
+}
+
+export interface AnalyzedViewSet {
+  primary: AnalyzedImage;
+  paths: Partial<Record<ProductViewAngle, string>>;
+  urls: Partial<Record<ProductViewAngle, string>>;
+  viewCount: number;
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -32,14 +41,17 @@ function colorDistance(
 }
 
 export async function analyzeProductImage(
-  inputPath: string,
+  input: string | Buffer,
   jobId: string
 ): Promise<AnalyzedImage> {
   ensureStorageDirs();
   const normalizedFilename = `${jobId}.png`;
   const normalizedPath = path.join(CONFIG.uploadsDir, normalizedFilename);
 
-  const normalized = sharp(inputPath)
+  // Always decode from an in-memory Buffer so libvips/sharp never holds an OS file lock on Windows.
+  const inputBuffer = Buffer.isBuffer(input) ? input : fs.readFileSync(input);
+
+  const normalizedBuffer = await sharp(inputBuffer)
     .rotate()
     .resize({
       width: 1024,
@@ -47,14 +59,15 @@ export async function analyzeProductImage(
       fit: "inside",
       withoutEnlargement: true,
     })
-    .png({ compressionLevel: 7 });
+    .png({ compressionLevel: 7 })
+    .toBuffer({ resolveWithObject: true });
 
-  const info = await normalized.toFile(normalizedPath);
-  const width = info.width || 512;
-  const height = info.height || 512;
+  fs.writeFileSync(normalizedPath, normalizedBuffer.data);
+  const width = normalizedBuffer.info.width || 512;
+  const height = normalizedBuffer.info.height || 512;
   const aspectRatio = Number((width / Math.max(1, height)).toFixed(3));
 
-  const { data } = await sharp(normalizedPath)
+  const { data } = await sharp(normalizedBuffer.data)
     .resize(48, 48, { fit: "cover" })
     .removeAlpha()
     .raw()
@@ -137,5 +150,51 @@ export async function analyzeProductImage(
     height,
     aspectRatio,
     dominantColors,
+  };
+}
+
+export async function analyzeProductImageSet(
+  views: Partial<Record<ProductViewAngle, string | Buffer>>,
+  jobId: string
+): Promise<AnalyzedViewSet> {
+  const frontInput = views.front;
+  if (!frontInput) {
+    throw new Error("Thiếu ảnh chính diện (front) của sản phẩm.");
+  }
+
+  const primary = await analyzeProductImage(frontInput, jobId);
+  const paths: Partial<Record<ProductViewAngle, string>> = {
+    front: primary.normalizedPath,
+  };
+  const urls: Partial<Record<ProductViewAngle, string>> = {
+    front: primary.publicUrl,
+  };
+
+  for (const angle of ["back", "left", "right"] as const) {
+    const raw = views[angle];
+    if (!raw) continue;
+    const filename = `${jobId}-${angle}.png`;
+    const outPath = path.join(CONFIG.uploadsDir, filename);
+    const inputBuffer = Buffer.isBuffer(raw) ? raw : fs.readFileSync(raw);
+    const normalized = await sharp(inputBuffer)
+      .rotate()
+      .resize({
+        width: 1024,
+        height: 1024,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .png({ compressionLevel: 7 })
+      .toBuffer();
+    fs.writeFileSync(outPath, normalized);
+    paths[angle] = outPath;
+    urls[angle] = `/assets/uploads/${filename}`;
+  }
+
+  return {
+    primary,
+    paths,
+    urls,
+    viewCount: Object.keys(paths).length,
   };
 }
